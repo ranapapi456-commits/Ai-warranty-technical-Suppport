@@ -2,7 +2,6 @@ from pathlib import Path
 import zipfile, textwrap
 
 out = Path("/mnt/data/maintenance_intelligence_improved")
-(out / ".streamlit").mkdir(parents=True, exist_ok=True)
 
 app = r'''import os
 import json
