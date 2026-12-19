@@ -532,54 +532,66 @@ elif page == "Dealership Excel Review":
 
 elif page == "Faulty Part Serial Check":
     st.subheader("Faulty Part Serial Number Verification")
-    st.write("Upload a photo or enter the serial number manually. OCR results must be checked before saving.")
-    image_file = st.file_uploader("Upload faulty-part log image", type=["png", "jpg", "jpeg"], key="fault_image")
-    extracted = ""
+    st.write("Upload a photo of the faulty part label. The app will automatically scan and remember the serial number.")
+
+    image_file = st.file_uploader("Upload faulty-part image", type=["png", "jpg", "jpeg"], key="fault_image")
+
     if image_file:
         st.image(image_file, caption="Uploaded image", use_container_width=True)
-        try:
-            extracted = pytesseract.image_to_string(Image.open(image_file))
-            st.text_area("OCR text (review and correct)", value=extracted, height=120, key="ocr_text")
-        except Exception as e:
-            st.warning(f"OCR could not run: {e}. Enter the serial number manually.")
-    with st.form("serial_form"):
-        serial = st.text_input("Serial number", value="")
-        part_number = st.text_input("Part number (optional)")
-        description = st.text_input("Part description (optional)")
-        dealership = st.text_input("Dealership (optional)")
-        fault_date = st.date_input("Fault/report date", value=date.today())
-        vin = st.text_input("Vehicle VIN (optional)")
-        source = image_file.name if image_file else "Manual entry"
-        confirm_unique = st.checkbox("I have checked the serial number and confirm it is correct and may be saved if unique.")
-        check = st.form_submit_button("Check serial number and save if confirmed", type="primary")
-    if check:
-        if not d1_ready():
-            st.error("Configure Cloudflare D1 first.")
-        elif not serial.strip():
-            st.error("Enter the serial number exactly as shown on the record.")
-        else:
-            try:
-                init_db()
-                matches = find_serial(serial)
-                if matches:
-                    st.error("Previously recorded serial number — possible duplicate.")
-                    st.dataframe(pd.DataFrame(matches), use_container_width=True, hide_index=True)
-                    st.info("No new historical record was inserted.")
-                else:
-                    st.success("No exact normalized serial-number match found. This appears unique in the current database.")
-                    if confirm_unique:
-                        inserted, _ = save_faulty_part(
-                            serial, part_number, description, dealership,
-                            fault_date.isoformat(), vin, source
-                        )
-                        if inserted:
-                            st.success("New faulty-part record saved.")
-                        else:
-                            st.warning("A duplicate was found during the save check; no new record was inserted.")
+
+        # Scan image once and store result in session_state
+        file_key = f"scan_{image_file.name}_{image_file.size}"
+        if file_key not in st.session_state:
+            with st.spinner("Scanning serial number from image..."):
+                try:
+                    st.session_state[file_key] = extract_serial_from_image(image_file)
+                except Exception as e:
+                    st.error(f"Could not scan image: {e}")
+                    st.session_state[file_key] = None
+
+        detected = st.session_state.get(file_key)
+
+        if detected:
+            serial = (detected.get("serial_number") or "").strip()
+            part_number = (detected.get("part_number") or "").strip()
+            vin = (detected.get("vin") or "").strip()
+
+            if not serial:
+                st.error("No serial number could be detected in this photo. Please upload a clearer picture.")
+            else:
+                # Display read-only detected details (no manual typing boxes)
+                st.info(
+                    f"**Detected Serial Number:** `{serial}`  \n"
+                    f"**Part Number:** `{part_number or 'N/A'}` | **VIN:** `{vin or 'N/A'}`"
+                )
+
+                if st.button("Check & Remember Serial Number", type="primary"):
+                    if not d1_ready():
+                        st.error("Configure Cloudflare D1 first.")
                     else:
-                        st.info("No record was saved. Tick the confirmation box and submit again to save this unique serial number.")
-            except Exception as e:
-                st.error(str(e))
+                        try:
+                            init_db()
+                            matches = find_serial(serial)
+                            if matches:
+                                st.error(f"⚠️ DUPLICATE DETECTED — Serial `{serial}` was already recorded.")
+                                st.dataframe(pd.DataFrame(matches), use_container_width=True, hide_index=True)
+                            else:
+                                inserted, _ = save_faulty_part(
+                                    serial,
+                                    part_number,
+                                    "Auto-scanned from image",
+                                    "",
+                                    date.today().isoformat(),
+                                    vin,
+                                    image_file.name,
+                                )
+                                if inserted:
+                                    st.success(f"✅ Unique serial number `{serial}` verified and saved to database.")
+                                else:
+                                    st.warning("Duplicate found during save; record was not added.")
+                        except Exception as e:
+                            st.error(str(e))
+
 
 st.divider()
 st.caption("Prototype foundation — validate all extracted data and business rules with your maintenance/warranty team before operational use.")
