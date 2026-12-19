@@ -219,40 +219,93 @@ def retrieve_internal_context(question: str, limit: int = 8) -> list[dict]:
         params,
     )
 
-def answer_from_internal_docs(question: str, history: list[dict]) -> tuple[str, list[dict]]:
-    docs = retrieve_internal_context(question)
-    if not docs:
-        return ("I could not find supporting information in the approved internal documents. "
-                "I will not use external information or guess. Please upload the relevant manual or booklet.", [])
-    context_parts = []
-    for d in docs:
-        excerpt = (d.get("content") or "")[:4500]
-        context_parts.append(
-            f"[SOURCE: {d['filename']} | CATEGORY: {d['category']} | DOCUMENT ID: {d['id']}]\n{excerpt}"
+def retrieve_internal_context(question: str, limit: int = 10) -> list[dict]:
+    """Retrieve matching documents and extract the most relevant text chunks."""
+    stop_words = {"what", "when", "where", "which", "that", "this", "with", "from", "have", "does", "manual", "booklet"}
+    words = [
+        w.strip(".,?!:;()[]{}\"'").lower()
+        for w in question.split()
+    ]
+    keywords = [w for w in words if len(w) >= 3 and w not in stop_words][:10]
+
+    if not keywords:
+        docs = d1_query(
+            "SELECT id, filename, category, content FROM documents ORDER BY uploaded_at DESC LIMIT 3"
         )
+    else:
+        predicates = " OR ".join(["LOWER(content) LIKE ?" for _ in keywords])
+        params = [f"%{w}%" for w in keywords] + [limit]
+        docs = d1_query(
+            f"SELECT id, filename, category, content FROM documents WHERE {predicates} ORDER BY uploaded_at DESC LIMIT ?",
+            params,
+        )
+
+    scored_chunks = []
+    for d in docs:
+        chunks = chunk_text(d.get("content") or "", chunk_size=1500, overlap=250)
+        for idx, chunk in enumerate(chunks):
+            chunk_lower = chunk.lower()
+            score = sum(chunk_lower.count(kw) for kw in keywords) if keywords else 1
+            if score > 0 or not keywords:
+                scored_chunks.append({
+                    "score": score,
+                    "id": d["id"],
+                    "filename": d["filename"],
+                    "category": d["category"],
+                    "chunk_index": idx + 1,
+                    "text": chunk,
+                })
+
+    scored_chunks.sort(key=lambda x: x["score"], reverse=True)
+    return scored_chunks[:12]
+
+
+def answer_from_internal_docs(question: str, history: list[dict]) -> tuple[str, list[dict]]:
+    chunks = retrieve_internal_context(question)
+    if not chunks:
+        return (
+            "I could not find matching keywords in the approved internal documents. "
+            "Try using specific part names, error codes, or terms from the manual.",
+            [],
+        )
+
+    context_parts = []
+    seen_docs = {}
+    for c in chunks:
+        context_parts.append(
+            f"[SOURCE: {c['filename']} | SECTION/CHUNK: {c['chunk_index']} | DOCUMENT ID: {c['id']}]\n{c['text']}"
+        )
+        seen_docs[c["id"]] = {
+            "id": c["id"],
+            "filename": c["filename"],
+            "category": c["category"],
+        }
+
     context = "\n\n---\n\n".join(context_parts)
     system = (
         "You are an internal maintenance technical support assistant. "
-        "Use ONLY the supplied internal document excerpts. Do not use outside knowledge, "
-        "internet information, assumptions, or invented specifications. "
-        "If evidence is insufficient or conflicting, say so clearly. "
-        "Cite source filename and document ID for each material claim. "
-        "Do not make final warranty approvals. Explain only what the supplied documents support."
+        "Answer using ONLY the supplied internal document excerpts. Do not use outside knowledge "
+        "or invent specifications. Combine relevant details across excerpts clearly. "
+        "If the excerpts do not contain the answer, state what is missing. "
+        "Cite source filename and document ID for each claim. Do not make final warranty approvals."
     )
+
     messages = [{"role": "system", "content": system}]
-    for item in history[-8:]:
+    for item in history[-6:]:
         if item["role"] in ("user", "assistant"):
             messages.append({"role": item["role"], "content": item["content"]})
+
     messages.append({
         "role": "user",
         "content": f"QUESTION:\n{question}\n\nINTERNAL DOCUMENT EXCERPTS:\n{context}",
     })
+
     completion = get_groq_client().chat.completions.create(
         model=GROQ_MODEL,
         messages=messages,
         temperature=0.1,
     )
-    return completion.choices[0].message.content, docs
+    return completion.choices[0].message.content, list(seen_docs.values())
 
 # ---------------------------------------------------------------------
 # Exact serial number duplicate detection
