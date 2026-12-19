@@ -532,7 +532,7 @@ elif page == "Dealership Excel Review":
 
 elif page == "Faulty Part Serial Check":
     st.subheader("Faulty Part Serial Number Verification")
-    st.write("Upload a photo of the faulty part label. The app will automatically scan and remember the serial number.")
+    st.write("Upload a photo of the faulty part label. The app will scan the serial number and register it against a Vehicle VIN.")
 
     image_file = st.file_uploader("Upload faulty-part image", type=["png", "jpg", "jpeg"], key="fault_image")
 
@@ -554,26 +554,36 @@ elif page == "Faulty Part Serial Check":
         if detected:
             serial = (detected.get("serial_number") or "").strip()
             part_number = (detected.get("part_number") or "").strip()
-            vin = (detected.get("vin") or "").strip()
+            detected_vin = (detected.get("vin") or "").strip()
 
             if not serial:
                 st.error("No serial number could be detected in this photo. Please upload a clearer picture.")
             else:
-                # Display read-only detected details (no manual typing boxes)
+                # Show scanned serial number (read-only)
                 st.info(
                     f"**Detected Serial Number:** `{serial}`  \n"
-                    f"**Part Number:** `{part_number or 'N/A'}` | **VIN:** `{vin or 'N/A'}`"
+                    f"**Part Number:** `{part_number or 'N/A'}`"
                 )
 
-                if st.button("Check & Remember Serial Number", type="primary"):
+                # Ask user to enter/confirm the VIN to register the serial number against
+                vin_input = st.text_input(
+                    "Enter Vehicle VIN (required to register this serial number)",
+                    value=detected_vin,
+                    placeholder="e.g., LHG12345678901234",
+                )
+
+                if st.button("Check & Register Serial Number Against VIN", type="primary"):
                     if not d1_ready():
                         st.error("Configure Cloudflare D1 first.")
+                    elif not vin_input.strip():
+                        st.error("Please enter the Vehicle VIN before registering the serial number.")
                     else:
                         try:
                             init_db()
+                            clean_vin = vin_input.strip().upper()
                             matches = find_serial(serial)
                             if matches:
-                                st.error(f"⚠️ DUPLICATE DETECTED — Serial `{serial}` was already recorded.")
+                                st.error(f"⚠️ DUPLICATE DETECTED — Serial `{serial}` is already registered.")
                                 st.dataframe(pd.DataFrame(matches), use_container_width=True, hide_index=True)
                             else:
                                 inserted, _ = save_faulty_part(
@@ -582,16 +592,17 @@ elif page == "Faulty Part Serial Check":
                                     "Auto-scanned from image",
                                     "",
                                     date.today().isoformat(),
-                                    vin,
+                                    clean_vin,
                                     image_file.name,
                                 )
                                 if inserted:
-                                    st.success(f"✅ Unique serial number `{serial}` verified and saved to database.")
+                                    st.success(
+                                        f"✅ Serial number `{serial}` has been registered against VIN `{clean_vin}`."
+                                    )
                                 else:
                                     st.warning("Duplicate found during save; record was not added.")
                         except Exception as e:
                             st.error(str(e))
-
 
 st.divider()
 st.caption("Prototype foundation — validate all extracted data and business rules with your maintenance/warranty team before operational use.")
